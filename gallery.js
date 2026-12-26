@@ -114,8 +114,7 @@
         id: entryImageId(entry),
         filename: entry.filename,
         description: entry.description || '',
-        // Null in a source with tabs: the user has not put it in one yet.
-        tab: keys.has(key) ? key : null,
+        tab: tabs?.length ? (keys.has(key) ? key : tabs[0].key) : null,
       };
     });
     return { list, tabs, incomplete: (images?.missing || []).length > 0 };
@@ -156,13 +155,6 @@
     plan.mode = 'tabs';
     if (source.tabs.length > profile.maxTabs) {
       plan.problem = `${source.tabs.length} image tabs, but F-list allows ${profile.maxTabs}`;
-      return plan;
-    }
-    // F-list has every image in a tab. Which one is the user's to say.
-    const loose = source.list.filter((i) => i.tab === null).length;
-    if (loose > 0) {
-      plan.problem = `${loose} image${loose === 1 ? ' is' : 's are'} in no tab yet. `
-        + 'Move them into one in Workbench first; until then the tabs on F-list stay as they are';
       return plan;
     }
     const { paired, surplus } = matchTabs(source.tabs, profile.tabs);

@@ -136,20 +136,12 @@ test('tab changes alone never delete or upload an image', async () => {
   assert.deepEqual(flist.shape(), [['A', ['1', '2']]]);
 });
 
-test('images in no tab keep the tabs from being uploaded, and nothing else', async () => {
-  for (const gallery_id of [null, 'nowhere']) {
-    const flist = new FakeFlist(['1', '2']);
-    const source = tabbedSource([['local-x', 'X', ['1', 'local-a']]]);
-    source.list.push({ filename: 'images/2.png', gallery_id });
-    const plan = planGallery(source, await flist.api().list());
-    assert.match(describeTabs(plan.tabs), /^1 image is in no tab yet/);
-    assert.equal(plan.tabs.changed, false);
-    flist.calls = [];
-    await assert.rejects(run(flist, source), /in no tab yet/);
-    assert.deepEqual(flist.calls, ['image-list']);
-    await run(flist, source, { images: true, imageOrder: true });
-    assert.deepEqual(flist.shape(), ['1', '9000', '2']);
-  }
+test('an image that names no known tab belongs to the first', async () => {
+  const flist = new FakeFlist(['1', '2']);
+  const source = tabbedSource([['local-x', 'X', ['1']], ['local-y', 'Y', []]]);
+  source.list.push({ filename: 'images/2.png', gallery_id: 'nowhere' });
+  await run(flist, source);
+  assert.deepEqual(flist.shape(), [['X', ['1', '2']], ['Y', []]]);
 });
 
 test('running it again changes nothing', async () => {
@@ -192,20 +184,18 @@ test('stops between images when cancelled', async () => {
 test('a second import recognises what the first one uploaded', async () => {
   const flist = new FakeFlist(['1']);
   // Ids of images F-list no longer has, as after changing a whole gallery.
-  const source = tabbedSource([['local-x', 'Royal', ['70', '71']]]);
-  source.list.push({ filename: 'images/local-a.png', gallery_id: null });
+  const source = tabbedSource([['local-g', 'Gallery', ['70', 'local-a']], ['local-x', 'Royal', []]]);
   const known = {};
   const more = { known, remember: async (from, to) => { known[from] = to; } };
-  const first = await run(flist, source, { images: true, imageOrder: true }, more);
-  assert.match(first.tabsProblem, /1 image is in no tab yet/);
-  assert.deepEqual(known, { 70: '9000', 71: '9001', 'local-a': '9002' });
+  await run(flist, source, { images: true, imageOrder: true }, more);
+  assert.deepEqual(known, { 70: '9000', 'local-a': '9001' });
 
-  source.list[2].gallery_id = 'local-x';
+  source.list[1].gallery_id = 'local-x';
   const plan = planGallery(source, await flist.api().list(), known);
   assert.deepEqual([plan.uploads.length, plan.deletes.length], [0, 0]);
   const second = await run(flist, source, ALL, more);
-  assert.deepEqual([second.uploaded, second.deleted, second.tabsProblem], [0, 0, null]);
-  assert.deepEqual(flist.shape(), [['Royal', ['9000', '9001', '9002']]]);
+  assert.deepEqual([second.uploaded, second.deleted], [0, 0]);
+  assert.deepEqual(flist.shape(), [['Gallery', ['9000']], ['Royal', ['9001']]]);
 });
 
 test('a remembered image that is gone from F-list is uploaded again', async () => {
