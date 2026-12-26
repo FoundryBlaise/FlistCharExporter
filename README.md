@@ -77,8 +77,10 @@ A signed `.xpi` for permanent install on Firefox release is forthcoming.
 | Custom kinks | Filled in the form, persists on Save |
 | Avatar | Uploaded immediately (not gated by Save) |
 | Gallery images | Deleted/uploaded immediately (not gated by Save) |
+| Image tabs | Created, renamed, reordered and removed immediately (not gated by Save); never deletes an image. Left alone when the source does not record them |
+| Image order | Applied immediately (not gated by Save) |
 
-**Skip image changes** in the safety screen if you only want the form
+**Untick the image rows** in the safety screen if you only want the form
 fields touched.
 
 ## "Back up first" option
@@ -90,6 +92,11 @@ Workbench as a backup snapshot.
 v1 limitation: this snapshot does not include image bytes. If you need
 a full image backup before restoring, do that from Workbench itself
 (Pull → Backup) first.
+
+## Tests
+
+`node --test` runs the gallery tests against a made-up F-list; nothing is
+installed and nothing is sent.
 
 ## Legacy userscript
 
@@ -107,6 +114,9 @@ This extension:
 
 - Runs only on `https://www.f-list.net/character_edit.php*`.
 - Talks to `http://127.0.0.1:27384` (your local Workbench sidecar).
+- Talks to F-list's own image endpoints (`https://www.f-list.net/json/…`),
+  signed in as you, to list and change the images of the character whose
+  edit page is open.
 - Talks to `https://static.f-list.net/*` for image bytes during the
   restore.
 - Stores only the Workbench pairing token in `chrome.storage.local`.

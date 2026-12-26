@@ -63,6 +63,9 @@ jobs:
           mv "$tmp" manifest.json
           jq .version manifest.json
 
+      - name: Test
+        run: node --test
+
       # Package only the runtime files. Source docs (README, USERSCRIPT
       # notes) + Tampermonkey-only userscript variant + sample fixtures
       # + this workflow file itself stay out of the user-facing ZIP.
@@ -75,6 +78,7 @@ jobs:
             manifest.json \
             background.js \
             content.js \
+            gallery.js \
             content.css \
             pageworld.js \
             popup.html \

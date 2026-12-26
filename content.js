@@ -101,28 +101,6 @@
     return el;
   }
 
-  function extractImageData() {
-    const images = [];
-    document.querySelectorAll('.character_image').forEach((container) => {
-      const preview = container.querySelector('.character_image_preview');
-      const desc = container.querySelector('.character_image_description');
-      const style = preview?.style.backgroundImage || '';
-      const match = style.match(/url\(["']?(.*?)["']?\)/);
-      const thumbUrl = match ? match[1] : null;
-      const imageId = container.id.replace('image', '');
-      if (thumbUrl && imageId) {
-        images.push({
-          id: imageId,
-          thumbUrl,
-          fullUrl: thumbUrl.replace('/charthumb/', '/charimage/'),
-          description: desc?.value || '',
-        });
-      }
-    });
-    const avatarImg = document.querySelector('img[src*="/images/avatar/"]');
-    return { images, avatar: avatarImg?.src || null };
-  }
-
   function extractCharacterFormState() {
     const form = document.getElementById('CharacterForm');
     if (!form) throw new Error('Character form not found on page');
@@ -205,7 +183,7 @@
   // console which commit they're actually running (browser cache, CDN
   // staleness, "did I really click Reload?" — all easier to rule out
   // when the hash is right there in the diag header).
-  const EXT_BUILD = 'image-reorder';
+  const EXT_BUILD = 'gallery-tabs';
   const DIAG_PREFIX = `[F-list Workbench DIAG @ ${EXT_BUILD}]`;
   function diag(...args) { console.log(DIAG_PREFIX, ...args); }
   function diagGroup(title) { console.group(DIAG_PREFIX + ' ' + title); }
@@ -505,37 +483,6 @@
     });
   }
 
-  async function uploadSingleImage(bytes, filename) {
-    const fileInput = document.getElementById('imagefile');
-    if (!fileInput) throw new Error('Image file input not found');
-
-    const beforeCount = document.querySelectorAll('.character_image').length;
-    const mime = filename.endsWith('.png') ? 'image/png'
-               : filename.endsWith('.gif') ? 'image/gif' : 'image/jpeg';
-    const file = new File([new Blob([bytes], { type: mime })], filename, { type: mime });
-    const dt = new DataTransfer();
-    dt.items.add(file);
-    fileInput.files = dt.files;
-
-    const callPromise = callPage('uploadImage', {}, 30_000);
-
-    return new Promise((resolve, reject) => {
-      let attempts = 0;
-      const interval = setInterval(() => {
-        attempts++;
-        const after = document.querySelectorAll('.character_image').length;
-        if (after > beforeCount) {
-          clearInterval(interval);
-          const containers = document.querySelectorAll('.character_image');
-          resolve(containers[containers.length - 1]?.id?.replace('image', '') || null);
-        } else if (attempts >= 60) {
-          clearInterval(interval);
-          callPromise.then((r) => reject(new Error('Upload timeout' + (r && r.error ? ' (' + r.error + ')' : ''))));
-        }
-      }, 500);
-    });
-  }
-
   async function uploadAvatarBytes(bytes, filename) {
     diag('===BEGIN AVATAR DIAGNOSTICS=== copy from here to ===END AVATAR===');
 
@@ -613,23 +560,6 @@
     return true;
   }
 
-  function deleteImageById(imageId) {
-    const callPromise = callPage('deleteImage', { id: String(imageId) }, 15_000);
-    return new Promise((resolve, reject) => {
-      let attempts = 0;
-      const interval = setInterval(() => {
-        attempts++;
-        if (!document.getElementById(`image${imageId}`)) {
-          clearInterval(interval);
-          resolve();
-        } else if (attempts >= 30) {
-          clearInterval(interval);
-          callPromise.then((r) => reject(new Error('Delete timeout' + (r && r.error ? ' (' + r.error + ')' : ''))));
-        }
-      }, 500);
-    });
-  }
-
   // Content-script-direct sidecar calls. Going through the service
   // worker would force chrome.runtime.sendMessage to serialise the ZIP
   // bytes as a JSON array, which both inflates ~4x and hits Chrome's
@@ -686,60 +616,50 @@
     return { ok: true, characters: await res.json() };
   }
 
-  // image_id resolution for backup entries: sidecar working-set ZIPs
-  // emit only {position, filename, description}, where filename is
-  // `images/<image_id>.<ext>`. Userscript-format exports may also have
-  // image_id / id on the entry directly. Try both, parse from
-  // filename last.
-  function backupEntryImageId(entry) {
-    if (!entry || typeof entry !== 'object') return '';
-    if (entry.image_id) return String(entry.image_id);
-    if (entry.id) return String(entry.id);
-    const fn = entry.filename;
-    if (typeof fn === 'string') {
-      const base = fn.split('/').pop() || '';
-      const dot = base.lastIndexOf('.');
-      if (dot > 0) return base.slice(0, dot);
-      return base;
-    }
-    return '';
+  // Which id F-list gave each image uploaded to this character, by the id
+  // the source has for it. Losing it does no harm: the next import then
+  // uploads those images again.
+  const editedCharacterId = () =>
+    document.querySelector('#CharacterForm [name="character_id"]')?.value;
+  const uploadedKey = () => `uploaded_images_${editedCharacterId()}`;
+  async function uploadedImages() {
+    try {
+      const key = uploadedKey();
+      return (await chrome.storage.local.get(key))[key] || {};
+    } catch (e) { warn('reading the uploaded images failed:', e); return {}; }
+  }
+  async function rememberUpload(sourceId, flistId) {
+    try {
+      await chrome.storage.local.set({
+        [uploadedKey()]: { ...(await uploadedImages()), [sourceId]: flistId },
+      });
+    } catch (e) { warn('remembering an uploaded image failed:', e); }
   }
 
-  function diffImageSets(currentImages, backupImageList) {
-    const currentIds = new Set(currentImages.map((i) => i.id));
-    const backupIds = new Set((backupImageList || []).map(backupEntryImageId).filter(Boolean));
-    const willDelete = currentImages.filter((i) => !backupIds.has(i.id));
-    const willAdd = (backupImageList || []).filter((b) => {
-      const id = backupEntryImageId(b);
-      return !id || !currentIds.has(id);
-    });
-    return { willDelete, willAdd };
+  // F-list's image endpoints, for the character this page edits.
+  function galleryApi() {
+    const characterId = editedCharacterId();
+    const csrfToken = document.querySelector('[name="csrf_token"]')?.value;
+    if (!characterId || !csrfToken) throw new Error('Not on a character edit page');
+    return FlistWbGallery.createApi({ characterId, csrfToken });
   }
 
-  // Count how many images currently on profile would end up at a
-  // different gallery position once the restore runs (i.e. images that
-  // exist on both sides but in different order). Newly-uploaded entries
-  // and entries to be deleted don't contribute — they're handled by the
-  // upload/delete pass. The metric counts mismatches comparing only the
-  // subset of ids that survive the restore. Returns 0 when the order
-  // already matches.
-  function diffImageOrder(currentImages, backupImageList) {
-    const list = backupImageList || [];
-    if (list.length === 0) return 0;
-    const currentIds = new Set(currentImages.map((i) => i.id));
-    const backupIds = new Set(list.map(backupEntryImageId).filter(Boolean));
-    const survivingBackup = list
-      .map(backupEntryImageId)
-      .filter((id) => id && currentIds.has(id));
-    const survivingCurrent = currentImages
-      .map((i) => i.id)
-      .filter((id) => backupIds.has(id));
-    let mismatches = 0;
-    const limit = Math.min(survivingBackup.length, survivingCurrent.length);
-    for (let i = 0; i < limit; i++) {
-      if (survivingBackup[i] !== survivingCurrent[i]) mismatches++;
-    }
-    return mismatches;
+  function imageFile(bytes, filename) {
+    const ext = filename.split('.').pop().toLowerCase();
+    const type = ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : 'image/jpeg';
+    return new File([bytes], filename, { type });
+  }
+
+  // The page's own list is only drawn on load. Reloading would lose the
+  // form we just filled, so say that the list is out of date instead.
+  function markPageGalleryStale() {
+    const list = document.getElementById('CharacterImageList');
+    if (!list || document.getElementById('flist-wb-gallery-stale')) return;
+    list.parentNode.insertBefore(makeEl('div', {
+      id: 'flist-wb-gallery-stale',
+      class: 'flist-wb-info-box',
+      text: 'F-list Workbench changed the images on F-list. The list below shows them as they were before; it is up to date again after you save or reload.',
+    }), list);
   }
 
   // F-list's <textarea> serialises with CRLF on Windows browsers (the
@@ -865,9 +785,16 @@
   }
 
   async function showSafetyScreen({ data, zip, source, character, lastBackupIso, applyFn }) {
-    const current = extractImageData();
     const backupImages = data?.images?.list || [];
-    const { willDelete, willAdd } = diffImageSets(current.images, backupImages);
+    // Asked of F-list rather than read off the page, whose list can be
+    // out of date.
+    let gallery = null;
+    let galleryError = '';
+    try {
+      gallery = FlistWbGallery.planGallery(
+        data?.images, await galleryApi().list(), await uploadedImages());
+    }
+    catch (e) { galleryError = String(e.message || e); warn('reading the gallery failed:', e); }
 
     // Form-side diff against current edit-page values so unchanged
     // sections render as "no changes" instead of looking like they'll
@@ -1016,25 +943,46 @@
         : '<em>no avatar bundled in this backup</em>',
       { defaultChecked: false, disabled: !avatarInZip });
 
-    const galleryWarn = willDelete.length > 0 || willAdd.length > 0;
-    row('images', 'Gallery images',
-      galleryWarn
-        ? `<strong style="color:#f0b8b8">⚠ ${willDelete.length} will be deleted, ${willAdd.length} will be uploaded — happens INSTANTLY, before Save</strong>`
-        : (backupImages.length === 0
-          ? '<em>no images in this backup — would delete every image currently on F-list</em>'
-          : 'gallery already matches the backup — no changes'),
-      { defaultChecked: backupImages.length > 0 && galleryWarn, warn: galleryWarn });
+    const deleteCount = gallery?.deletes.length || 0;
+    const uploadCount = gallery?.uploads.length || 0;
+    const galleryWarn = deleteCount > 0 || uploadCount > 0;
+    const tabsPlan = gallery?.tabs;
+    if (!gallery) {
+      row('images', 'Gallery images',
+        `<strong style="color:#f0b8b8">⚠ F-list did not list this character's images (${escapeHtml(galleryError)}), so they stay as they are</strong>`,
+        { disabled: true });
+    } else {
+      const skipped = gallery.deletesSkipped > 0
+        ? ` ${gallery.deletesSkipped} not in this backup will be kept, because the backup is missing image files.`
+        : '';
+      row('images', 'Gallery images',
+        galleryWarn
+          ? `<strong style="color:#f0b8b8">⚠ ${deleteCount} will be deleted, ${uploadCount} will be uploaded — happens INSTANTLY, before Save</strong>${skipped}`
+            + (backupImages.length === 0 ? ' <em>There are no images in this backup.</em>' : '')
+          : `gallery already matches the backup — no changes${skipped}`,
+        { defaultChecked: backupImages.length > 0 && galleryWarn, warn: galleryWarn, unchanged: !galleryWarn });
 
-    // Reorder runs LAST, after upload + delete, so the sub-row sits
-    // under "Gallery images" visually. Independent checkbox so the user
-    // can apply a pure order shuffle (no upload, no delete) — useful
-    // when the only delta is sort_order.
-    const willReorder = diffImageOrder(current.images, backupImages);
-    row('imageOrder', 'Image order',
-      willReorder > 0
-        ? `${willReorder} image${willReorder === 1 ? '' : 's'} will be moved to match the backup order — runs <em>after</em> upload + delete`
-        : (backupImages.length === 0 ? '<em>nothing to reorder</em>' : 'order already matches the backup'),
-      { defaultChecked: willReorder > 0, unchanged: willReorder === 0, indent: true });
+      row('imageTabs', 'Image tabs',
+        (tabsPlan.problem
+          ? `<strong style="color:#f0b8b8">⚠ Tabs will NOT be uploaded: ${escapeHtml(tabsPlan.problem)}</strong>`
+          : escapeHtml(FlistWbGallery.describeTabs(tabsPlan)))
+          + (tabsPlan.changed ? ' — <strong>happens INSTANTLY, before Save</strong>' : ''),
+        {
+          defaultChecked: tabsPlan.changed,
+          unchanged: !tabsPlan.changed,
+          warn: tabsPlan.changed || !!tabsPlan.problem,
+          disabled: !!tabsPlan.problem,
+          indent: true,
+        });
+
+      // Last, because images are put in order after they are uploaded
+      // and moved. Its own box, so a pure shuffle needs no upload.
+      row('imageOrder', 'Image order',
+        gallery.reordered > 0
+          ? `${gallery.reordered} image${gallery.reordered === 1 ? '' : 's'} will change place to match the backup — <strong>happens INSTANTLY, before Save</strong>`
+          : (backupImages.length === 0 ? '<em>nothing to reorder</em>' : 'order already matches the backup'),
+        { defaultChecked: gallery.reordered > 0, unchanged: gallery.reordered === 0, indent: true });
+    }
 
     const confirmRow = makeEl('label', { class: 'flist-wb-confirm-row' });
     const confirmCb = makeEl('input', { type: 'checkbox', id: 'flist-wb-confirm-destructive' });
@@ -1047,7 +995,7 @@
       html: `
         <strong>Form fields persist on Save</strong>. The extension fills description / settings /
         infotags / kinks / custom kinks into the form — they only commit when you click F-list's
-        Save button. Avatar and gallery image changes happen <strong>immediately</strong>.
+        Save button. Avatar, image, image tab and image order changes happen <strong>immediately</strong>.
       `,
     }));
 
@@ -1060,11 +1008,10 @@
     const applyBtn = makeEl('button', { class: 'flist-wb-btn', type: 'button', text: 'Apply restore' });
 
     function updateApplyState() {
-      // Apply enabled if at least one category is checked AND, if images
-      // is checked with destructive changes, the confirm box is ticked.
+      // Apply enabled if at least one category is checked AND, if any
+      // of the instant image changes is, the confirm box is ticked.
       const anyChecked = Object.values(cbs).some((cb) => cb.checked);
-      const imagesChecked = cbs.images.checked;
-      const needsConfirm = imagesChecked && galleryWarn;
+      const needsConfirm = ['images', 'imageTabs', 'imageOrder'].some((id) => cbs[id]?.checked);
       applyBtn.disabled = !anyChecked || (needsConfirm && !confirmCb.checked);
     }
     Object.values(cbs).forEach((cb) => cb.addEventListener('change', updateApplyState));
@@ -1337,22 +1284,16 @@
     }
 
     let outcome = 'completed';
-    let counts = {
-      deleted: 0, uploaded: 0, reordered: 0, reorderFails: 0,
-      deletePlanned: 0, uploadPlanned: 0, reorderPlanned: 0,
-    };
+    let gallery = null;
+    let galleryError = '';
     let result = { fields: 0, kinks: 0, customKinks: 0, warnings: [] };
-
-    // Treat skipImages as the inverse of selections.images to keep the
-    // existing image-loop logic working with the new opt-in model.
-    const skipImages = selections.images === false;
 
     try {
       progress.update('Filling form fields…');
       progress.setRatio(0);
       result = await applyCharacterData(data, selections);
 
-      // Avatar processing runs regardless of skipImages — avatar is a
+      // Avatar processing runs whether or not images do — avatar is a
       // profile aspect (not a gallery change). Gated on selections.avatar
       // so users can opt out.
       diag('===BEGIN AVATAR DIAGNOSTICS===');
@@ -1389,154 +1330,95 @@
       }
       diag('===END AVATAR===');
 
-      // backup-filename → final id once uploaded, so the reorder pass
-      // below can place freshly-minted ids in the right slot. Kept at
-      // method scope so the reorder block can read it even when uploads
-      // were skipped (in which case it's just empty).
-      const uploadedIdByFilename = new Map();
-      const backupImages = data?.images?.list || [];
-
-      if (!skipImages) {
-        const current = extractImageData();
-        // Workbench lists gallery rows it could not pack — an image
-        // whose bytes are missing locally. Those rows are absent from
-        // the backup, and treating absence as "the user removed it"
-        // would delete pictures from the profile that nobody asked to
-        // lose. So when the backup admits it is incomplete, we add and
-        // reorder but never delete.
-        const backupIncomplete = (data?.images?.missing || []).length > 0;
-        const { willDelete: wouldDelete } = diffImageSets(current.images, backupImages);
-        const willDelete = backupIncomplete ? [] : wouldDelete;
-        counts.deletePlanned = willDelete.length;
-        if (backupIncomplete) {
-          diag(
-            `backup is missing ${data.images.missing.length} image(s); ` +
-            `skipping ${wouldDelete.length} deletion(s) to avoid removing ` +
-            'pictures the backup cannot vouch for'
-          );
-          toast({
-            title: 'Deletions skipped',
-            message:
-              `Workbench could not include ${data.images.missing.length} image(s) in this ` +
-              'restore, so nothing was deleted from the profile — only additions and ' +
-              'ordering were applied. Open the Images tab in Workbench; it repairs this by itself.',
-            kind: 'warn',
+      const choose = {
+        images: !!selections.images,
+        imageTabs: !!selections.imageTabs,
+        imageOrder: !!selections.imageOrder,
+      };
+      if (cancelToken.cancelled) outcome = 'cancelled';
+      else if (choose.images || choose.imageTabs || choose.imageOrder) {
+        try {
+          gallery = await FlistWbGallery.applyGallery({
+            api: galleryApi(),
+            images: data?.images,
+            choose,
+            loadFile: async (entry) => {
+              const file = zip && entry.filename ? zip.file(entry.filename) : null;
+              if (!file) return null;
+              return imageFile(await file.async('uint8array'), entry.filename.split('/').pop());
+            },
+            progress: (text, ratio) => { progress.update(text); progress.setRatio(ratio); },
+            cancelled: () => cancelToken.cancelled,
+            known: await uploadedImages(),
+            remember: rememberUpload,
           });
+          diag('gallery:', JSON.stringify(gallery));
+          if (gallery.cancelled) outcome = 'cancelled';
+        } catch (e) {
+          err('gallery update failed', e);
+          galleryError = String(e.message || e);
         }
-
-        for (let i = 0; i < willDelete.length; i++) {
-          if (cancelToken.cancelled) { outcome = 'cancelled'; break; }
-          progress.update(`Deleting image ${i + 1}/${willDelete.length}`);
-          progress.setRatio(i / Math.max(1, willDelete.length + 1 + backupImages.length));
-          try {
-            await deleteImageById(willDelete[i].id);
-            counts.deleted++;
-          } catch (e) { warn('delete failed', willDelete[i].id, e); }
-        }
-
-        if (outcome !== 'cancelled') {
-          const { willAdd: toUpload } = diffImageSets(extractImageData().images, backupImages);
-          counts.uploadPlanned = toUpload.length;
-          if (zip && toUpload.length > 0) {
-            for (let i = toUpload.length - 1; i >= 0; i--) {
-              if (cancelToken.cancelled) { outcome = 'cancelled'; break; }
-              const meta = toUpload[i];
-              const idx = toUpload.length - i;
-              progress.update(`Uploading image ${idx}/${toUpload.length}`);
-              const denom = Math.max(1, counts.deletePlanned + 1 + toUpload.length);
-              progress.setRatio((counts.deletePlanned + idx) / denom);
-              const file = zip.file(meta.filename);
-              if (!file) continue;
-              try {
-                const bytes = await file.async('uint8array');
-                const filename = meta.filename.split('/').pop();
-                const newId = await uploadSingleImage(bytes, filename);
-                counts.uploaded++;
-                if (newId) uploadedIdByFilename.set(meta.filename, String(newId));
-                if (meta.description && newId) {
-                  const descInput = document.querySelector(`#image${newId} .character_image_description`);
-                  if (descInput) descInput.value = meta.description;
-                }
-              } catch (e) { warn('image upload failed', meta.filename, e); }
-            }
-          }
-        }
-      }
-
-      // Image reorder runs after upload + delete (so freshly-minted ids
-      // exist in uploadedIdByFilename) and is independently gated on
-      // selections.imageOrder — the user can apply a pure order shuffle
-      // even when neither uploading nor deleting. The only public
-      // primitive is window.moveImageToFrontBack(id, toFront); to
-      // converge an arbitrary permutation we iterate the desired order
-      // in REVERSE and call toFront=true on each id — after N calls the
-      // gallery ends front-to-back exactly matching desiredOrder.
-      {
-        const skipReorder = selections.imageOrder === false;
-        if (outcome !== 'cancelled' && backupImages.length > 0 && !skipReorder) {
-          const desiredOrder = backupImages
-            .map((entry) => {
-              const filenameId = uploadedIdByFilename.get(entry.filename);
-              if (filenameId) return filenameId;
-              const eid = backupEntryImageId(entry);
-              return eid || null;
-            })
-            .filter(Boolean);
-          const onProfileIds = new Set(
-            Array.from(document.querySelectorAll('.character_image'))
-              .map((c) => c.id.replace('image', ''))
-          );
-          const placeableOrder = desiredOrder.filter((id) => onProfileIds.has(id));
-          counts.reorderPlanned = placeableOrder.length;
-          diagGroup(`IMAGES — reorder ${placeableOrder.length} via moveImageToFrontBack`);
-          for (let i = placeableOrder.length - 1; i >= 0; i--) {
-            if (cancelToken.cancelled) { outcome = 'cancelled'; break; }
-            const id = placeableOrder[i];
-            progress.update(
-              `Reordering image ${placeableOrder.length - i}/${placeableOrder.length}`
-            );
-            const r = await callPage('moveImage', { id, toFront: true }, 4_000);
-            if (r.ok) counts.reordered++;
-            else if (counts.reorderFails < 3) {
-              diag(`moveImage ${id} → front failed:`, JSON.stringify(r));
-              counts.reorderFails++;
-            }
-            await new Promise((res) => setTimeout(res, 140));
-          }
-          diag(
-            `reorder: ${counts.reordered}/${counts.reorderPlanned} placed, ` +
-            `${counts.reorderFails} failed`
-          );
-          diagGroupEnd();
-        }
+        markPageGalleryStale();
       }
 
       progress.setRatio(1);
 
       const character = getCharacterName();
       sendBg({ type: 'restore_done', character });
-      // Tell Workbench what F-list called the images we just uploaded.
-      // We are the only party that ever sees both names: the app keys
-      // its own uploads by a hash of their bytes, because they have no
-      // F-list id until this moment. Without this the two sides can
-      // never match the same picture again — the next restore deletes
-      // the whole gallery and re-uploads it to change one image, and
-      // every pull leaves a byte-identical twin on disk.
-      const idMapping = {};
-      uploadedIdByFilename.forEach((newId, filename) => {
-        // 'images/local-f3f0378f.png' -> 'local-f3f0378f'
-        const base = String(filename).split('/').pop() || '';
-        const localId = base.replace(/\.[^.]+$/, '');
-        if (localId.startsWith('local-') && newId) idMapping[localId] = newId;
-      });
-      if (Object.keys(idMapping).length > 0) {
-        sendBg({ type: 'restore_image_ids', character, mapping: idMapping });
-      }
+      // The ids F-list minted for our uploads are deliberately NOT
+      // reported to Workbench here. An upload lands at Import time —
+      // before the user has pressed Save, so the published profile may
+      // still not contain the picture. Renaming Workbench's local files
+      // at that moment turned cancelled or unsaved restores into
+      // dangling gallery rows. Workbench folds a local upload into its
+      // real id at the pull that proves the saved profile contains
+      // those exact bytes (POST /restore/saved below schedules it).
       // From here on, a click on F-list's own Save button means the
       // profile we just wrote into the form is about to become the
       // published one — which makes Workbench's copy of Live stale the
       // moment it lands.
       watchForSave(character);
+
+      const imageSummary = gallery
+        ? `Images: ${gallery.uploaded} uploaded, ${gallery.deleted} deleted, ${gallery.moved} moved to another tab` +
+          `${gallery.sorted ? ', put in order' : ''}${gallery.tabsChanged ? '; image tabs updated' : ''}. `
+        : '';
+      if (gallery?.deletesSkipped > 0) {
+        toast({
+          title: 'Deletions skipped',
+          message:
+            `This backup is missing image files, so ${gallery.deletesSkipped} image(s) it does not list ` +
+            'were left on the profile. Open the Images tab in Workbench; it repairs this by itself.',
+          kind: 'warn',
+        });
+      }
+      if (gallery?.tabsProblem) {
+        toast({
+          title: 'Image tabs not uploaded',
+          message: `${gallery.tabsProblem}.`,
+          kind: 'warn',
+          durationMs: 0,
+        });
+      }
+      if (galleryError) {
+        toast({
+          title: 'Images not finished',
+          message:
+            `F-list refused an image change: ${galleryError}. The form is filled, but the images may be ` +
+            'partly changed. Import again to finish them.',
+          kind: 'error',
+          durationMs: 0,
+        });
+      } else if (gallery?.problems.length > 0) {
+        const shown = gallery.problems.slice(0, 3).join(' · ');
+        const more = gallery.problems.length > 3 ? ` · and ${gallery.problems.length - 3} more` : '';
+        toast({
+          title: `${gallery.problems.length} image problem(s)`,
+          message: shown + more,
+          kind: 'error',
+          durationMs: 0,
+        });
+      }
 
       if (outcome === 'completed') {
         const saveBtns = findSaveButtons();
@@ -1545,9 +1427,7 @@
           title: 'Ready to save',
           message:
             `Form filled: ${result.fields} fields, ${result.kinks} kinks, ${result.customKinks} custom kinks. ` +
-            (skipImages
-              ? ''
-              : `Images: ${counts.uploaded} uploaded, ${counts.deleted} deleted, ${counts.reordered} reordered. `) +
+            imageSummary +
             `Review every field above, then click F-list's Save button — the extension will NOT click it for you.`,
           kind: 'success',
           durationMs: 0,
@@ -1556,9 +1436,8 @@
         toast({
           title: 'Restore cancelled',
           message:
-            `Stopped after ${counts.deleted}/${counts.deletePlanned} deletes and ` +
-            `${counts.uploaded}/${counts.uploadPlanned} uploads. Form fields were filled. ` +
-            `Image gallery is now in a partial state — re-run the import or fix manually on F-list.`,
+            `${imageSummary}Form fields were filled. ` +
+            'The images may be partly changed — import again to finish them, or fix them on F-list.',
           kind: 'warn',
           durationMs: 0,
         });
