@@ -1,10 +1,10 @@
 // Runs in the PAGE'S MAIN WORLD on character_edit.php (manifest
 // content_scripts entry with "world": "MAIN"). This file has direct
-// access to F-list's own globals — uploadImage, deleteImage, FList.* —
-// which the isolated-world content.js cannot reach. F-list's CSP
-// forbids inline <script> tags, so dynamic <script> injection from
-// the isolated world silently no-ops. Bridging via window.postMessage
-// works regardless of CSP because no string-to-code evaluation happens.
+// access to F-list's own globals — jQuery, FList.* — which the
+// isolated-world content.js cannot reach. F-list's CSP forbids inline
+// <script> tags, so dynamic <script> injection from the isolated world
+// silently no-ops. Bridging via window.postMessage works regardless of
+// CSP because no string-to-code evaluation happens.
 //
 // The isolated content.js sends:
 //   window.postMessage({ type: 'flist-wb-rpc', id, action, args }, '*')
@@ -16,13 +16,6 @@
 
   function handle(action, args) {
     switch (action) {
-      case 'uploadImage':
-        if (typeof window.uploadImage === 'function') {
-          window.uploadImage();
-          return { ok: true };
-        }
-        return { ok: false, error: 'uploadImage not on page' };
-
       case 'uploadAvatar':
         // F-list's avatar upload path varies. Common entry points:
         // window.uploadAvatar, window.submitAvatar, or just relying on
@@ -36,13 +29,6 @@
           return { ok: true };
         }
         return { ok: true, note: 'no upload function found; file input set, page will pick up on Save' };
-
-      case 'deleteImage':
-        if (typeof window.deleteImage === 'function') {
-          window.deleteImage(String(args.id));
-          return { ok: true };
-        }
-        return { ok: false, error: 'deleteImage not on page' };
 
       case 'addCustomKink':
         if (window.FList && typeof window.FList.CharEditor_addKink === 'function') {
@@ -105,29 +91,6 @@
             return { ok: true };
           }
           return { ok: false, error: 'FList.CharEditor_selectFetish not available' };
-        } catch (e) {
-          return { ok: false, error: String(e && e.message || e) };
-        }
-
-      case 'moveImage':
-        // F-list exposes window.moveImageToFrontBack(imageId, toFront)
-        // — the same function the per-row arrow `onclick` handlers call.
-        // toFront=true moves to the head of the list; toFront=false
-        // moves to the tail. There's no adjacent-swap primitive, so to
-        // converge an arbitrary permutation the caller iterates the
-        // desired order in REVERSE and calls toFront=true on each id —
-        // N calls regardless of starting order. The function uses a
-        // 100ms fadeOut animation, so the caller should pause ~150ms
-        // between calls to let each fade settle before the next runs.
-        try {
-          if (typeof window.moveImageToFrontBack === 'function') {
-            window.moveImageToFrontBack(
-              Number(args.id),
-              !!args.toFront
-            );
-            return { ok: true };
-          }
-          return { ok: false, error: 'moveImageToFrontBack not on page' };
         } catch (e) {
           return { ok: false, error: String(e && e.message || e) };
         }
