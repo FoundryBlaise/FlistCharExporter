@@ -616,10 +616,29 @@
     return { ok: true, characters: await res.json() };
   }
 
+  // Which id F-list gave each image uploaded to this character, by the id
+  // the source has for it. Losing it does no harm: the next import then
+  // uploads those images again.
+  const editedCharacterId = () =>
+    document.querySelector('#CharacterForm [name="character_id"]')?.value;
+  const uploadedKey = () => `uploaded_images_${editedCharacterId()}`;
+  async function uploadedImages() {
+    try {
+      const key = uploadedKey();
+      return (await chrome.storage.local.get(key))[key] || {};
+    } catch (e) { warn('reading the uploaded images failed:', e); return {}; }
+  }
+  async function rememberUpload(sourceId, flistId) {
+    try {
+      await chrome.storage.local.set({
+        [uploadedKey()]: { ...(await uploadedImages()), [sourceId]: flistId },
+      });
+    } catch (e) { warn('remembering an uploaded image failed:', e); }
+  }
+
   // F-list's image endpoints, for the character this page edits.
   function galleryApi() {
-    const form = document.getElementById('CharacterForm');
-    const characterId = form?.querySelector('[name="character_id"]')?.value;
+    const characterId = editedCharacterId();
     const csrfToken = document.querySelector('[name="csrf_token"]')?.value;
     if (!characterId || !csrfToken) throw new Error('Not on a character edit page');
     return FlistWbGallery.createApi({ characterId, csrfToken });
@@ -771,7 +790,10 @@
     // out of date.
     let gallery = null;
     let galleryError = '';
-    try { gallery = FlistWbGallery.planGallery(data?.images, await galleryApi().list()); }
+    try {
+      gallery = FlistWbGallery.planGallery(
+        data?.images, await galleryApi().list(), await uploadedImages());
+    }
     catch (e) { galleryError = String(e.message || e); warn('reading the gallery failed:', e); }
 
     // Form-side diff against current edit-page values so unchanged
@@ -941,7 +963,9 @@
         { defaultChecked: backupImages.length > 0 && galleryWarn, warn: galleryWarn, unchanged: !galleryWarn });
 
       row('imageTabs', 'Image tabs',
-        escapeHtml(FlistWbGallery.describeTabs(tabsPlan))
+        (tabsPlan.problem
+          ? `<strong style="color:#f0b8b8">⚠ Tabs will NOT be uploaded: ${escapeHtml(tabsPlan.problem)}</strong>`
+          : escapeHtml(FlistWbGallery.describeTabs(tabsPlan)))
           + (tabsPlan.changed ? ' — <strong>happens INSTANTLY, before Save</strong>' : ''),
         {
           defaultChecked: tabsPlan.changed,
@@ -1325,6 +1349,8 @@
             },
             progress: (text, ratio) => { progress.update(text); progress.setRatio(ratio); },
             cancelled: () => cancelToken.cancelled,
+            known: await uploadedImages(),
+            remember: rememberUpload,
           });
           diag('gallery:', JSON.stringify(gallery));
           if (gallery.cancelled) outcome = 'cancelled';
@@ -1364,6 +1390,14 @@
             `This backup is missing image files, so ${gallery.deletesSkipped} image(s) it does not list ` +
             'were left on the profile. Open the Images tab in Workbench; it repairs this by itself.',
           kind: 'warn',
+        });
+      }
+      if (gallery?.tabsProblem) {
+        toast({
+          title: 'Image tabs not uploaded',
+          message: `${gallery.tabsProblem}.`,
+          kind: 'warn',
+          durationMs: 0,
         });
       }
       if (galleryError) {

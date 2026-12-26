@@ -202,9 +202,24 @@
     return count;
   }
 
-  function planGallery(images, profile) {
+  // F-list gives an uploaded image an id of its own, and the source goes
+  // on naming the old one until Workbench pulls the saved profile. `known`
+  // says which id each earlier upload got, so that a second import
+  // recognises those images instead of replacing them.
+  function recogniseUploads(source, onProfile, known) {
+    const taken = new Set(source.list.map((i) => i.id));
+    for (const entry of source.list) {
+      const now = known[entry.id];
+      if (!now || onProfile.has(entry.id) || !onProfile.has(now) || taken.has(now)) continue;
+      entry.id = now;
+      taken.add(now);
+    }
+  }
+
+  function planGallery(images, profile, known = {}) {
     const source = readSource(images);
     const onProfile = new Set(profile.images.map((i) => i.id));
+    recogniseUploads(source, onProfile, known);
     const inSource = new Set(source.list.map((i) => i.id).filter(Boolean));
     const surplus = profile.images.filter((i) => !inSource.has(i.id)).map((i) => i.id);
     const tabs = planTabs(source, profile);
@@ -308,14 +323,17 @@
   // loadFile: (source entry) -> File, or null when the source has none
   // progress: (text, ratio 0..1)
   // cancelled: () -> boolean
+  // known:     { source id: id F-list gave it } from earlier uploads
+  // remember:  (source id, id F-list gave it), awaited after each upload
   //
   // Plans again from a fresh list, so what the page showed earlier cannot
   // mislead it. Running it twice does no harm: it goes by what differs.
   async function applyGallery({
     api, images, choose, loadFile, progress = () => {}, cancelled = () => false,
+    known = {}, remember = async () => {},
   }) {
     let profile = await api.list();
-    const plan = planGallery(images, profile);
+    const plan = planGallery(images, profile, known);
     const { source } = plan;
     const useTabs = !!choose.imageTabs && plan.tabs.mode !== 'unknown';
     const reordered = useTabs
@@ -324,6 +342,7 @@
     const result = {
       cancelled: false, deleted: 0, uploaded: 0, moved: 0, sorted: false, tabsChanged: false,
       deletesSkipped: choose.images ? plan.deletesSkipped : 0, problems: [],
+      tabsProblem: plan.tabs.problem,
     };
     const stop = () => {
       if (cancelled()) result.cancelled = true;
@@ -368,6 +387,7 @@
           id = await api.addImage(file, tabFor(entry));
           placed.set(entry, id);
           result.uploaded++;
+          if (entry.id) await remember(entry.id, id);
           if (entry.description) await api.describeImage(id, entry.description);
         } catch (e) {
           result.problems.push(`${name}${id ? ' (description)' : ''}: ${e.message || e}`);
