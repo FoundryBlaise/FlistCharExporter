@@ -947,6 +947,7 @@
           defaultChecked: tabsPlan.changed,
           unchanged: !tabsPlan.changed,
           warn: tabsPlan.changed || !!tabsPlan.problem,
+          disabled: !!tabsPlan.problem,
           indent: true,
         });
 

@@ -77,7 +77,7 @@ A signed `.xpi` for permanent install on Firefox release is forthcoming.
 | Custom kinks | Filled in the form, persists on Save |
 | Avatar | Uploaded immediately (not gated by Save) |
 | Gallery images | Deleted/uploaded immediately (not gated by Save) |
-| Image tabs | Created, renamed, reordered and removed immediately (not gated by Save); never deletes an image. Left alone when the source does not record them |
+| Image tabs | Created, renamed, reordered and removed immediately (not gated by Save); never deletes an image. Left alone when the source does not record them, or has images that are in no tab yet |
 | Image order | Applied immediately (not gated by Save) |
 
 **Untick the image rows** in the safety screen if you only want the form

@@ -136,12 +136,20 @@ test('tab changes alone never delete or upload an image', async () => {
   assert.deepEqual(flist.shape(), [['A', ['1', '2']]]);
 });
 
-test('an image that names no known tab belongs to the first', async () => {
-  const flist = new FakeFlist(['1', '2']);
-  const source = tabbedSource([['local-x', 'X', ['1']], ['local-y', 'Y', []]]);
-  source.list.push({ filename: 'images/2.png', gallery_id: 'nowhere' });
-  await run(flist, source);
-  assert.deepEqual(flist.shape(), [['X', ['1', '2']], ['Y', []]]);
+test('images in no tab keep the tabs from being uploaded, and nothing else', async () => {
+  for (const gallery_id of [null, 'nowhere']) {
+    const flist = new FakeFlist(['1', '2']);
+    const source = tabbedSource([['local-x', 'X', ['1', 'local-a']]]);
+    source.list.push({ filename: 'images/2.png', gallery_id });
+    const plan = planGallery(source, await flist.api().list());
+    assert.match(describeTabs(plan.tabs), /^1 image is in no tab yet/);
+    assert.equal(plan.tabs.changed, false);
+    flist.calls = [];
+    await assert.rejects(run(flist, source), /in no tab yet/);
+    assert.deepEqual(flist.calls, ['image-list']);
+    await run(flist, source, { images: true, imageOrder: true });
+    assert.deepEqual(flist.shape(), ['1', '9000', '2']);
+  }
 });
 
 test('running it again changes nothing', async () => {
