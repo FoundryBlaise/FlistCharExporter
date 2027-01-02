@@ -79,6 +79,7 @@ jobs:
             background.js \
             content.js \
             gallery.js \
+            source.js \
             content.css \
             pageworld.js \
             popup.html \

@@ -933,7 +933,11 @@
     {
       const r = diffSummary(formDiff?.customKinks, 'existing custom kinks on page will be replaced',
         customKinksCount, 'empty in this backup — leaving this checked will remove ALL existing custom kinks');
-      row('customKinks', 'Custom kinks', r.summary,
+      const left = data?.undecidedCustomKinks || [];
+      const leftNote = left.length > 0
+        ? ` · not uploaded, still undecided: ${escapeHtml(left.map((n) => n || '(no name)').join(', '))}`
+        : '';
+      row('customKinks', 'Custom kinks', r.summary + leftNote,
         { defaultChecked: r.defaultChecked, unchanged: r.unchanged });
     }
 
@@ -1721,7 +1725,7 @@
         const zip = await window.JSZip.loadAsync(fetched.bytes);
         const jsonFile = zip.file('character.json');
         if (!jsonFile) throw new Error('character.json missing from snapshot ZIP');
-        const data = JSON.parse(await jsonFile.async('string'));
+        const data = FlistWbSource.readSource(await jsonFile.async('string'));
         const sourceLabel = sourceCharacter === targetCharacter
           ? `Workbench · ${selected.label || selected.id}`
           : `Workbench · ${sourceCharacter} → ${targetCharacter} · ${selected.label || selected.id}`;
@@ -1752,7 +1756,7 @@
           const zip = await window.JSZip.loadAsync(file);
           const jsonFile = zip.file('character.json');
           if (!jsonFile) throw new Error('character.json missing from ZIP');
-          const data = JSON.parse(await jsonFile.async('string'));
+          const data = FlistWbSource.readSource(await jsonFile.async('string'));
           await showSafetyScreen({
             data,
             zip,
@@ -1763,7 +1767,7 @@
           });
         } else {
           const text = await file.text();
-          const data = JSON.parse(text);
+          const data = FlistWbSource.readSource(text);
           await showSafetyScreen({
             data,
             zip: null,

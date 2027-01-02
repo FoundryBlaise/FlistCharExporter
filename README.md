@@ -74,7 +74,7 @@ A signed `.xpi` for permanent install on Firefox release is forthcoming.
 | Settings (public, timezone, etc.) | Filled in the form, persists on Save |
 | Infotags (profile fields) | Filled in the form, persists on Save |
 | Kinks (fetish preferences) | Filled in the form, persists on Save |
-| Custom kinks | Filled in the form, persists on Save |
+| Custom kinks | Filled in the form, persists on Save. Undecided ones are left out: F-list has no such choice for them |
 | Avatar | Uploaded immediately (not gated by Save) |
 | Gallery images | Deleted/uploaded immediately (not gated by Save) |
 | Image tabs | Created, renamed, reordered and removed immediately (not gated by Save); never deletes an image. Left alone when the source does not record them |
